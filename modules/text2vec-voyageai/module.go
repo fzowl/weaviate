@@ -44,9 +44,9 @@ var batchSettings = batch.Settings{
 		switch model {
 		case "voyage-2", "voyage-4", "voyage-3.5":
 			return 320000
-		case "voyage-large-2", "voyage-code-2", "voyage-4-large", "voyage-3-large":
+		case "voyage-large-2", "voyage-code-2", "voyage-code-3", "voyage-code-4", "voyage-4-large", "voyage-3-large":
 			return 120000
-		case "voyage-3", "voyage-3-lite", "voyage-context-3":
+		case "voyage-3", "voyage-3-lite", "voyage-context-3", "voyage-context-4":
 			return 160000
 		case "voyage-4-lite", "voyage-3.5-lite":
 			return 1000000

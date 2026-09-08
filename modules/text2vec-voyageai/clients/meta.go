@@ -13,7 +13,7 @@ package clients
 
 func (v *vectorizer) MetaInfo() (map[string]interface{}, error) {
 	return map[string]interface{}{
-		"name":              "VoyageAI Module",
+		"name":              "VoyageAI by MongoDB Module",
 		"documentationHref": "https://docs.voyageai.com/docs/embeddings",
 	}, nil
 }

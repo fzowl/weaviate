@@ -13,7 +13,7 @@ package clients
 
 func (s *client) MetaInfo() (map[string]interface{}, error) {
 	return map[string]interface{}{
-		"name":              "Reranker - VoyageAI",
+		"name":              "Reranker - VoyageAI by MongoDB",
 		"documentationHref": "https://docs.voyageai.com/reference/reranker-api",
 	}, nil
 }

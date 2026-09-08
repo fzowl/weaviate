@@ -13,7 +13,7 @@ package clients
 
 func (v *vectorizer) MetaInfo() (map[string]any, error) {
 	return map[string]any{
-		"name":              "VoyageAI Multi Modal Module",
+		"name":              "VoyageAI by MongoDB Multi Modal Module",
 		"documentationHref": "https://docs.voyageai.com/docs/multimodal-embeddings",
 	}, nil
 }

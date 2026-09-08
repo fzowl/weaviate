@@ -195,6 +195,82 @@ func TestClient(t *testing.T) {
 	})
 }
 
+func TestContextualEmbeddingsRequestInputsUnion(t *testing.T) {
+	// The official contextualized chunk embeddings spec types inputs as
+	// Union[List[List[str]], List[str]]. Both shapes must marshal verbatim.
+	t.Run("List[List[str]] (pre-chunked documents)", func(t *testing.T) {
+		body, err := json.Marshal(contextualEmbeddingsRequest{
+			Inputs:    [][]string{{"a"}, {"b"}},
+			InputType: Document,
+			Model:     "voyage-context-4",
+		})
+		require.NoError(t, err)
+		assert.Contains(t, string(body), `"inputs":[["a"],["b"]]`)
+	})
+
+	t.Run("List[str] (single document's chunks / queries)", func(t *testing.T) {
+		body, err := json.Marshal(contextualEmbeddingsRequest{
+			Inputs:    []string{"a", "b"},
+			InputType: Query,
+			Model:     "voyage-context-4",
+		})
+		require.NoError(t, err)
+		assert.Contains(t, string(body), `"inputs":["a","b"]`)
+	})
+}
+
+func TestContextualModelVectorize(t *testing.T) {
+	server := httptest.NewServer(&fakeContextualHandler{t: t})
+	defer server.Close()
+	c := &Client{
+		apiKey:     "apiKey",
+		httpClient: &http.Client{},
+		urlBuilder: &fakeVoyageaiUrlBuilder{
+			origin:   server.URL,
+			pathMask: "/contextualizedembeddings",
+		},
+		logger: nullLogger(),
+	}
+
+	expected := &modulecomponents.VectorizationResult[[]float32]{
+		Text:       []string{"chunk one", "chunk two"},
+		Vector:     [][]float32{{0.1, 0.2, 0.3}, {0.4, 0.5, 0.6}},
+		Dimensions: 3,
+	}
+	res, _, _, err := c.Vectorize(context.Background(), []string{"chunk one", "chunk two"},
+		Settings{Model: "voyage-context-4", BaseURL: server.URL})
+	require.NoError(t, err)
+	assert.Equal(t, expected, res)
+}
+
+type fakeContextualHandler struct {
+	t *testing.T
+}
+
+func (f *fakeContextualHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	assert.Equal(f.t, http.MethodPost, r.Method)
+
+	bodyBytes, err := io.ReadAll(r.Body)
+	require.Nil(f.t, err)
+	defer r.Body.Close()
+
+	var req contextualEmbeddingsRequest
+	require.Nil(f.t, json.Unmarshal(bodyBytes, &req))
+	// The client wraps each independent input as its own single-chunk document,
+	// so inputs must be the nested List[List[str]] shape.
+	assert.Contains(f.t, string(bodyBytes), `"inputs":[["chunk one"],["chunk two"]]`)
+
+	resp := contextualEmbeddingsResponse{
+		Data: []contextualEmbeddingsInnerResponse{
+			{Data: []contextualEmbeddingsDataResponse{{Embedding: []float32{0.1, 0.2, 0.3}}}},
+			{Data: []contextualEmbeddingsDataResponse{{Embedding: []float32{0.4, 0.5, 0.6}}}},
+		},
+	}
+	outBytes, err := json.Marshal(resp)
+	require.Nil(f.t, err)
+	w.Write(outBytes)
+}
+
 type fakeHandler struct {
 	t           *testing.T
 	serverError error

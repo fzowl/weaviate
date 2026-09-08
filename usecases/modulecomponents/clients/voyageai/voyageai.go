@@ -58,11 +58,20 @@ type embeddingsRequest struct {
 	OutputDimension *int64            `json:"output_dimension,omitempty"`
 }
 
+// contextualEmbeddingsRequest models the request body of VoyageAI by MongoDB's
+// contextualized chunk embeddings endpoint. Per the official spec the "inputs"
+// field is a Union[List[List[str]], List[str]]:
+//   - [][]string: each inner slice holds one document's ordered chunks
+//     (pre-chunked documents; chunks are encoded relative to their neighbours)
+//   - []string:   a single document's chunks, or a list of queries, sent flat
+//
+// Both shapes are supported; Inputs is typed as any so either can be marshalled
+// verbatim. See https://docs.voyageai.com/docs/contextualized-chunk-embeddings
 type contextualEmbeddingsRequest struct {
-	Inputs          [][]string `json:"inputs"`
-	InputType       InputType  `json:"input_type"`
-	Model           string     `json:"model"`
-	OutputDimension *int64     `json:"output_dimension,omitempty"`
+	Inputs          any       `json:"inputs"`
+	InputType       InputType `json:"input_type"`
+	Model           string    `json:"model"`
+	OutputDimension *int64    `json:"output_dimension,omitempty"`
 }
 
 type embeddingsDataResponse struct {
