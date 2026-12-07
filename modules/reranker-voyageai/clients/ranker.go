@@ -31,6 +31,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/reranker-voyageai/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/clients/voyageai"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/ent"
 )
 
@@ -39,7 +40,7 @@ var _NUMCPU = runtime.NumCPU()
 type client struct {
 	lock         sync.RWMutex
 	apiKey       string
-	host         string
+	host         string // overrides the key-based default host when set (tests)
 	path         string
 	httpClient   *http.Client
 	maxDocuments int
@@ -50,7 +51,6 @@ func New(apiKey string, timeout time.Duration, logger logrus.FieldLogger) *clien
 	return &client{
 		apiKey:       apiKey,
 		httpClient:   modulecomponents.NewBaseHttpClient(timeout),
-		host:         "https://api.voyageai.com/v1",
 		path:         "/rerank",
 		maxDocuments: 1000,
 		logger:       logger,
@@ -95,7 +95,15 @@ func (c *client) performRank(ctx context.Context, query string, documents []stri
 	cfg moduletools.ClassConfig,
 ) ([]ent.DocumentScore, error) {
 	settings := config.NewClassSettings(cfg)
-	voyageAIUrl, err := url.JoinPath(c.host, c.path)
+	apiKey, err := c.getApiKey(ctx)
+	if err != nil {
+		return nil, errors.Wrapf(err, "VoyageAI API Key")
+	}
+	host := c.host
+	if host == "" {
+		host = voyageai.DefaultBaseURLForKey(apiKey)
+	}
+	voyageAIUrl, err := url.JoinPath(host, c.path)
 	if err != nil {
 		return nil, errors.Wrap(err, "join VoyageAI API host and path")
 	}
@@ -117,13 +125,12 @@ func (c *client) performRank(ctx context.Context, query string, documents []stri
 		return nil, errors.Wrap(err, "create POST request")
 	}
 
-	apiKey, err := c.getApiKey(ctx)
-	if err != nil {
-		return nil, errors.Wrapf(err, "VoyageAI API Key")
-	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 	req.Header.Add("Request-Source", "unspecified:weaviate")
+	if err := voyageai.SetRequestHeaders(req, input.Model); err != nil {
+		return nil, err
+	}
 
 	res, err := c.httpClient.Do(req)
 	if err != nil {
@@ -137,13 +144,10 @@ func (c *client) performRank(ctx context.Context, query string, documents []stri
 	}
 
 	if res.StatusCode != 200 {
+		// Voyage AI error bodies look like {"detail": "<text>"}
 		var apiError voyageAiApiError
-		err = json.Unmarshal(bodyBytes, &apiError)
-		if err != nil {
-			return nil, errors.Wrap(err, "unmarshal error from response body")
-		}
-		if apiError.Message != "" {
-			return nil, errors.Errorf("connection to VoyageAI API failed with status %d: %s", res.StatusCode, apiError.Message)
+		if err := json.Unmarshal(bodyBytes, &apiError); err == nil && apiError.Detail != "" {
+			return nil, errors.Errorf("connection to VoyageAI API failed with status %d: %s", res.StatusCode, apiError.Detail)
 		}
 		return nil, errors.Errorf("connection to VoyageAI API failed with status %d", res.StatusCode)
 	}
@@ -241,5 +245,5 @@ type RankResponse struct {
 }
 
 type voyageAiApiError struct {
-	Message string `json:"message"`
+	Detail string `json:"detail"`
 }

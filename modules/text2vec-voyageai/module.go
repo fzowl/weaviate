@@ -44,14 +44,19 @@ var batchSettings = batch.Settings{
 		switch model {
 		case "voyage-2", "voyage-4", "voyage-3.5":
 			return 320000
-		case "voyage-large-2", "voyage-code-2", "voyage-4-large", "voyage-3-large":
+		case "voyage-large-2", "voyage-code-2", "voyage-4-large", "voyage-3-large",
+			"voyage-code-3", "voyage-finance-2", "voyage-law-2":
 			return 120000
-		case "voyage-3", "voyage-3-lite", "voyage-context-3":
+		case "voyage-3", "voyage-3-lite":
 			return 160000
+		case "voyage-context-4", "voyage-context-3":
+			// contextualized embeddings: 120K tokens per request with auto-chunking
+			return 120000
 		case "voyage-4-lite", "voyage-3.5-lite":
 			return 1000000
 		default:
-			return 120000 // unknown model, use the smallest limit
+			// unknown model, or no documented per-request limit (voyage-code-4): use the smallest limit
+			return 120000
 		}
 	},
 	HasTokenLimit:    true,

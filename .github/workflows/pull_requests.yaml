@@ -589,6 +589,8 @@ jobs:
             test: "--only-module-text2vec-voyageai"
           - name: "multi2vec-voyageai"
             test: "--only-module-multi2vec-voyageai"
+          - name: "reranker-voyageai"
+            test: "--only-module-reranker-voyageai"
           - name: "text2vec-digitalocean"
             test: "--only-module-text2vec-digitalocean"
           - name: "generative-digitalocean"

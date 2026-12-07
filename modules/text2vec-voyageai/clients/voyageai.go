@@ -25,16 +25,21 @@ import (
 	"github.com/weaviate/weaviate/modules/text2vec-voyageai/ent"
 )
 
+// Basic-tier limits from https://docs.voyageai.com/docs/rate-limits; models that
+// the table does not list (voyage-3, voyage-3-lite) keep their previous values.
 var rateLimitPerModel = map[string]voyageai.VoyageRLModel{
+	"voyage-4-large":   {TokenLimit: 3_000_000, RequestLimit: 2000},
+	"voyage-4":         {TokenLimit: 8_000_000, RequestLimit: 2000},
+	"voyage-4-lite":    {TokenLimit: 16_000_000, RequestLimit: 2000},
+	"voyage-code-4":    {TokenLimit: 8_000_000, RequestLimit: 2000},
+	"voyage-code-3":    {TokenLimit: 3_000_000, RequestLimit: 2000},
 	"voyage-3-large":   {TokenLimit: 3_000_000, RequestLimit: 2000},
 	"voyage-3.5":       {TokenLimit: 8_000_000, RequestLimit: 2000},
 	"voyage-3.5-lite":  {TokenLimit: 16_000_000, RequestLimit: 2000},
 	"voyage-3":         {TokenLimit: 2_000_000, RequestLimit: 1000},
 	"voyage-3-lite":    {TokenLimit: 4_000_000, RequestLimit: 1000},
-	"voyage-context-3": {TokenLimit: 2_000_000, RequestLimit: 1000},
-	"voyage-4":         {TokenLimit: 4_000_000, RequestLimit: 1000},
-	"voyage-4-lite":    {TokenLimit: 16_000_000, RequestLimit: 2000},
-	"voyage-4-large":   {TokenLimit: 3_000_000, RequestLimit: 2000},
+	"voyage-context-4": {TokenLimit: 3_000_000, RequestLimit: 2000},
+	"voyage-context-3": {TokenLimit: 3_000_000, RequestLimit: 2000},
 	"default":          {TokenLimit: 1_000_000, RequestLimit: 1000},
 }
 
@@ -52,7 +57,7 @@ type voyageaiUrlBuilder struct {
 
 func newVoyageAIUrlBuilder() *voyageaiUrlBuilder {
 	return &voyageaiUrlBuilder{
-		origin:   ent.DefaultBaseURL,
+		origin:   voyageai.DefaultBaseURL,
 		pathMask: "/embeddings",
 	}
 }

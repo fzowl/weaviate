@@ -86,6 +86,36 @@ func testText2VecVoyageAI(rest, grpc string) func(t *testing.T) {
 				dimensions: 256,
 			},
 			{
+				name:  "voyage-code-4",
+				model: "voyage-code-4",
+			},
+			{
+				name:       "voyage-code-4 512 dimensions",
+				model:      "voyage-code-4",
+				dimensions: 512,
+			},
+			{
+				name:  "voyage-code-3",
+				model: "voyage-code-3",
+			},
+			{
+				name:  "voyage-finance-2",
+				model: "voyage-finance-2",
+			},
+			{
+				name:  "voyage-law-2",
+				model: "voyage-law-2",
+			},
+			{
+				name:  "voyage-context-4",
+				model: "voyage-context-4",
+			},
+			{
+				name:       "voyage-context-4 256 dimensions",
+				model:      "voyage-context-4",
+				dimensions: 256,
+			},
+			{
 				name:  "voyage-4-large",
 				model: "voyage-4-large",
 			},
@@ -130,7 +160,11 @@ func testText2VecVoyageAI(rest, grpc string) func(t *testing.T) {
 							require.NotNil(t, obj)
 							require.Len(t, obj.Vectors, 1)
 							require.IsType(t, []float32{}, obj.Vectors["description"])
-							assert.True(t, len(obj.Vectors["description"].([]float32)) > 0)
+							vec := obj.Vectors["description"].([]float32)
+							assert.True(t, len(vec) > 0)
+							if tt.dimensions != 0 {
+								assert.Len(t, vec, tt.dimensions)
+							}
 						})
 					}
 				})

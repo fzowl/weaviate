@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -185,11 +186,11 @@ func TestClient(t *testing.T) {
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Voyageai-Baseurl", []string{"http://base-url-passed-in-header.com"})
 
-		buildURL, err := c.getVoyageAIUrl(ctxWithValue, baseURL, "test-model")
+		buildURL, err := c.getVoyageAIUrl(ctxWithValue, baseURL, "test-model", "pa-key")
 		assert.NoError(t, err)
 		assert.Equal(t, "http://base-url-passed-in-header.com/embeddings", buildURL)
 
-		buildURL, err = c.getVoyageAIUrl(context.TODO(), baseURL, "test-model")
+		buildURL, err = c.getVoyageAIUrl(context.TODO(), baseURL, "test-model", "pa-key")
 		assert.NoError(t, err)
 		assert.Equal(t, "http://default-url.com/embeddings", buildURL)
 	})
@@ -249,4 +250,170 @@ func (c *fakeVoyageaiUrlBuilder) URL(baseURL, model string) string {
 		return fmt.Sprintf("%s%s", baseURL, c.pathMask)
 	}
 	return fmt.Sprintf("%s%s", c.origin, c.pathMask)
+}
+
+func TestResolveBaseURL(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured string
+		apiKey     string
+		want       string
+	}{
+		{"regular key, nothing configured", "", "pa-123", DefaultBaseURL},
+		{"atlas key, nothing configured", "", "al-123", MongoDBBaseURL},
+		{"atlas key, persisted class default", DefaultBaseURL, "al-123", MongoDBBaseURL},
+		{"regular key, persisted class default", DefaultBaseURL, "pa-123", DefaultBaseURL},
+		{"atlas key, custom base URL wins", "https://proxy.example.com/v1", "al-123", "https://proxy.example.com/v1"},
+		{"regular key, custom base URL wins", "https://proxy.example.com/v1", "pa-123", "https://proxy.example.com/v1"},
+		{"no key", "", "", DefaultBaseURL},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ResolveBaseURL(tt.configured, tt.apiKey))
+		})
+	}
+}
+
+func TestGetVoyageAIUrlKeyBasedHost(t *testing.T) {
+	c := &Client{urlBuilder: &fakeVoyageaiUrlBuilder{pathMask: "/embeddings"}, logger: nullLogger()}
+	header := context.WithValue(context.Background(), "X-Voyageai-Baseurl", []string{"https://header.example.com/v1"})
+
+	u, err := c.getVoyageAIUrl(context.Background(), DefaultBaseURL, "voyage-4", "al-key")
+	require.NoError(t, err)
+	assert.Equal(t, "https://ai.mongodb.com/v1/embeddings", u)
+
+	u, err = c.getVoyageAIUrl(context.Background(), DefaultBaseURL, "voyage-4", "pa-key")
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.voyageai.com/v1/embeddings", u)
+
+	u, err = c.getVoyageAIUrl(header, DefaultBaseURL, "voyage-4", "al-key")
+	require.NoError(t, err)
+	assert.Equal(t, "https://header.example.com/v1/embeddings", u)
+}
+
+// capturingServer records the last request and answers with the given body.
+type capturingServer struct {
+	header http.Header
+	body   map[string]any
+	status int
+	reply  string
+}
+
+func (s *capturingServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.header = r.Header.Clone()
+	b, _ := io.ReadAll(r.Body)
+	s.body = map[string]any{}
+	_ = json.Unmarshal(b, &s.body)
+	if s.status != 0 {
+		w.WriteHeader(s.status)
+	}
+	_, _ = w.Write([]byte(s.reply))
+}
+
+func newTestClient(serverURL, pathMask string) *Client {
+	return &Client{
+		apiKey:     "pa-key",
+		httpClient: &http.Client{},
+		urlBuilder: &fakeVoyageaiUrlBuilder{origin: serverURL, pathMask: pathMask},
+		logger:     nullLogger(),
+	}
+}
+
+func TestRequestHeaders(t *testing.T) {
+	srv := &capturingServer{reply: `{"data":[{"embedding":[0.1,0.2]}]}`}
+	server := httptest.NewServer(srv)
+	defer server.Close()
+	c := newTestClient(server.URL, "/embeddings")
+
+	_, _, _, err := c.Vectorize(context.Background(), []string{"text"}, Settings{Model: "voyage-4", BaseURL: server.URL})
+	require.NoError(t, err)
+
+	assert.Equal(t, "voyage-4", srv.header.Get("X-Voyage-Model"))
+	assert.Equal(t, srv.body["model"], srv.header.Get("X-Voyage-Model"))
+	assert.True(t, strings.HasPrefix(srv.header.Get("X-Voyage-Wrapper"), "weaviate/"))
+	assert.NotContains(t, srv.header.Get("User-Agent"), "voyageai")
+	assert.Equal(t, "Bearer pa-key", srv.header.Get("Authorization"))
+}
+
+func TestSetRequestHeadersRequiresModel(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "https://example.com", nil)
+	require.NoError(t, err)
+	assert.Error(t, SetRequestHeaders(req, ""))
+}
+
+func TestContextualizedEmbeddings(t *testing.T) {
+	oneChunk := `{"data":[{"index":0,"data":[{"embedding":[0.1,0.2],"index":0,"text":"a"}]},{"index":1,"data":[{"embedding":[0.3,0.4],"index":0,"text":"b"}]}]}`
+
+	t.Run("documents are sent flat with auto-chunking", func(t *testing.T) {
+		srv := &capturingServer{reply: oneChunk}
+		server := httptest.NewServer(srv)
+		defer server.Close()
+		c := newTestClient(server.URL, "/contextualizedembeddings")
+
+		res, _, _, err := c.Vectorize(context.Background(), []string{"a", "b"}, Settings{Model: "voyage-context-4", BaseURL: server.URL})
+		require.NoError(t, err)
+		assert.Equal(t, [][]float32{{0.1, 0.2}, {0.3, 0.4}}, res.Vector)
+
+		assert.Equal(t, []any{"a", "b"}, srv.body["inputs"])
+		assert.Equal(t, "document", srv.body["input_type"])
+		assert.Equal(t, true, srv.body["enable_auto_chunking"])
+		assert.EqualValues(t, 32000, srv.body["chunk_size"])
+		assert.Equal(t, "voyage-context-4", srv.header.Get("X-Voyage-Model"))
+	})
+
+	t.Run("queries are nested without auto-chunking", func(t *testing.T) {
+		srv := &capturingServer{reply: `{"data":[{"index":0,"data":[{"embedding":[0.1,0.2]}]}]}`}
+		server := httptest.NewServer(srv)
+		defer server.Close()
+		c := newTestClient(server.URL, "/contextualizedembeddings")
+
+		_, err := c.VectorizeQuery(context.Background(), []string{"q"}, Settings{Model: "voyage-context-4", BaseURL: server.URL})
+		require.NoError(t, err)
+
+		assert.Equal(t, []any{[]any{"q"}}, srv.body["inputs"])
+		assert.Equal(t, "query", srv.body["input_type"])
+		assert.NotContains(t, srv.body, "enable_auto_chunking")
+		assert.NotContains(t, srv.body, "chunk_size")
+	})
+
+	t.Run("a document split into several chunks is an explicit error", func(t *testing.T) {
+		reply := `{"data":[{"index":0,"data":[{"embedding":[0.1,0.2]},{"embedding":[0.3,0.4]}]}]}`
+		server := httptest.NewServer(&capturingServer{reply: reply})
+		defer server.Close()
+		c := newTestClient(server.URL, "/contextualizedembeddings")
+
+		_, _, _, err := c.Vectorize(context.Background(), []string{"very long"}, Settings{Model: "voyage-context-4", BaseURL: server.URL})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "split into 2 chunks")
+	})
+
+	t.Run("a document without embedding is an explicit error", func(t *testing.T) {
+		server := httptest.NewServer(&capturingServer{reply: `{"data":[{"index":0,"data":[]}]}`})
+		defer server.Close()
+		c := newTestClient(server.URL, "/contextualizedembeddings")
+
+		_, _, _, err := c.Vectorize(context.Background(), []string{"a"}, Settings{Model: "voyage-context-4", BaseURL: server.URL})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no embedding returned for input 0")
+	})
+
+	t.Run("API error detail is surfaced", func(t *testing.T) {
+		server := httptest.NewServer(&capturingServer{status: 400, reply: `{"detail":"auto-chunking expects one string per document"}`})
+		defer server.Close()
+		c := newTestClient(server.URL, "/contextualizedembeddings")
+
+		_, _, _, err := c.Vectorize(context.Background(), []string{"a"}, Settings{Model: "voyage-context-4", BaseURL: server.URL})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "auto-chunking expects one string per document")
+	})
+}
+
+func TestEmbeddingCountMismatch(t *testing.T) {
+	server := httptest.NewServer(&capturingServer{reply: `{"data":[{"embedding":[0.1]}]}`})
+	defer server.Close()
+	c := newTestClient(server.URL, "/embeddings")
+
+	_, _, _, err := c.Vectorize(context.Background(), []string{"a", "b"}, Settings{Model: "voyage-4", BaseURL: server.URL})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "1 embeddings for 2 inputs")
 }

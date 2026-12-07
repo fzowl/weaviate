@@ -24,11 +24,65 @@ import (
 
 	"github.com/weaviate/weaviate/entities/moduletools"
 
+	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 )
+
+const (
+	// DefaultBaseURL is the API host for regular Voyage AI keys.
+	DefaultBaseURL = "https://api.voyageai.com/v1"
+	// MongoDBBaseURL is the API host for keys issued by MongoDB Atlas ("al-" prefix).
+	MongoDBBaseURL = "https://ai.mongodb.com/v1"
+
+	mongoDBKeyPrefix = "al-"
+
+	// contextualChunkSize is the chunk size (in tokens) used for auto-chunking
+	// of contextualized embeddings, the largest the API accepts.
+	contextualChunkSize = 32_000
+
+	headerModel   = "X-Voyage-Model"
+	headerWrapper = "X-Voyage-Wrapper"
+)
+
+// DefaultBaseURLForKey returns the API host to use when the user did not
+// configure a base URL: "al-" keys are served by ai.mongodb.com, all others by
+// api.voyageai.com (same rule as voyageai-python get_default_base_url()).
+func DefaultBaseURLForKey(apiKey string) string {
+	if strings.HasPrefix(apiKey, mongoDBKeyPrefix) {
+		return MongoDBBaseURL
+	}
+	return DefaultBaseURL
+}
+
+// ResolveBaseURL returns the configured base URL, or the key-based default
+// when it is empty or equal to DefaultBaseURL. Weaviate persists DefaultBaseURL
+// into the class config of every new collection, so a stored DefaultBaseURL
+// cannot be told apart from "not configured".
+func ResolveBaseURL(configured, apiKey string) string {
+	if configured == "" || configured == DefaultBaseURL {
+		return DefaultBaseURLForKey(apiKey)
+	}
+	return configured
+}
+
+// SetRequestHeaders sets the headers Voyage AI expects on every request:
+// the model being called and the integration (wrapper) making the call.
+// The User-Agent is left to the HTTP client.
+func SetRequestHeaders(req *http.Request, model string) error {
+	if model == "" {
+		return errors.New("VoyageAI model must not be empty")
+	}
+	version := build.Version
+	if version == "" {
+		version = "unknown"
+	}
+	req.Header.Set(headerModel, model)
+	req.Header.Set(headerWrapper, "weaviate/"+version)
+	return nil
+}
 
 type multimodalType string
 
@@ -58,7 +112,20 @@ type embeddingsRequest struct {
 	OutputDimension *int64            `json:"output_dimension,omitempty"`
 }
 
-type contextualEmbeddingsRequest struct {
+// contextualDocumentsRequest embeds whole documents with auto-chunking.
+// The API requires one string per document and input_type "document" in this mode.
+type contextualDocumentsRequest struct {
+	Inputs             []string  `json:"inputs"`
+	InputType          InputType `json:"input_type"`
+	Model              string    `json:"model"`
+	OutputDimension    *int64    `json:"output_dimension,omitempty"`
+	EnableAutoChunking bool      `json:"enable_auto_chunking"`
+	ChunkSize          int       `json:"chunk_size"`
+}
+
+// contextualQueryRequest embeds queries; auto-chunking is not available for
+// queries, each inner list holds exactly one query.
+type contextualQueryRequest struct {
 	Inputs          [][]string `json:"inputs"`
 	InputType       InputType  `json:"input_type"`
 	Model           string     `json:"model"`
@@ -148,16 +215,14 @@ func (c *Client) Vectorize(ctx context.Context, input []string, settings Setting
 	var err error
 
 	if IsContextualModel(settings.Model) {
-		// Use contextual API format - each input is wrapped in its own array
-		inputs2D := make([][]string, len(input))
-		for i, v := range input {
-			inputs2D[i] = []string{v}
-		}
-		resBody, err = c.vectorize(ctx, settings.BaseURL, settings.Model, contextualEmbeddingsRequest{
-			Inputs:          inputs2D,
-			InputType:       Document,
-			Model:           settings.Model,
-			OutputDimension: settings.Dimensions,
+		// Contextualized API: one string per document, auto-chunked by the API
+		resBody, err = c.vectorize(ctx, settings.BaseURL, settings.Model, contextualDocumentsRequest{
+			Inputs:             input,
+			InputType:          Document,
+			Model:              settings.Model,
+			OutputDimension:    settings.Dimensions,
+			EnableAutoChunking: true,
+			ChunkSize:          contextualChunkSize,
 		})
 	} else {
 		// Use regular embeddings API format
@@ -183,12 +248,12 @@ func (c *Client) VectorizeQuery(ctx context.Context, input []string, settings Se
 	var err error
 
 	if IsContextualModel(settings.Model) {
-		// Use contextual API format - each input is wrapped in its own array
+		// Contextualized API, query mode: no auto-chunking, one query per inner list
 		inputs2D := make([][]string, len(input))
 		for i, v := range input {
 			inputs2D[i] = []string{v}
 		}
-		resBody, err = c.vectorize(ctx, settings.BaseURL, settings.Model, contextualEmbeddingsRequest{
+		resBody, err = c.vectorize(ctx, settings.BaseURL, settings.Model, contextualQueryRequest{
 			Inputs:          inputs2D,
 			InputType:       Query,
 			Model:           settings.Model,
@@ -280,7 +345,11 @@ func (c *Client) vectorize(ctx context.Context, baseURL, model string, request i
 		return nil, errors.Wrap(err, "marshal body")
 	}
 
-	url, err := c.getVoyageAIUrl(ctx, baseURL, model)
+	apiKey, err := c.getApiKey(ctx)
+	if err != nil {
+		return nil, errors.Wrap(err, "VoyageAI API Key")
+	}
+	url, err := c.getVoyageAIUrl(ctx, baseURL, model, apiKey)
 	if err != nil {
 		return nil, err
 	}
@@ -290,12 +359,11 @@ func (c *Client) vectorize(ctx context.Context, baseURL, model string, request i
 		return nil, errors.Wrap(err, "create POST request")
 	}
 
-	apiKey, err := c.getApiKey(ctx)
-	if err != nil {
-		return nil, errors.Wrap(err, "VoyageAI API Key")
-	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
+	if err := SetRequestHeaders(req, model); err != nil {
+		return nil, err
+	}
 
 	res, err := c.httpClient.Do(req)
 	if err != nil {
@@ -321,13 +389,21 @@ func (c *Client) vectorize(ctx context.Context, baseURL, model string, request i
 			return nil, errors.New(c.getErrorMessage(res.StatusCode, ctxResBody.Detail))
 		}
 
-		// Convert nested structure to flat structure
+		// Convert nested structure to flat structure: Weaviate stores one
+		// vector per input, so every document must come back as one chunk.
 		flatData := make([]embeddingsDataResponse, len(ctxResBody.Data))
 		for i, innerData := range ctxResBody.Data {
-			if len(innerData.Data) > 0 {
+			switch len(innerData.Data) {
+			case 1:
 				flatData[i] = embeddingsDataResponse{
 					Embedding: innerData.Data[0].Embedding,
 				}
+			case 0:
+				return nil, errors.Errorf("VoyageAI contextualized embeddings: no embedding returned for input %d", i)
+			default:
+				return nil, errors.Errorf("VoyageAI contextualized embeddings: input %d exceeds the chunk size of %d tokens "+
+					"and was split into %d chunks, but only one vector per object can be stored; shorten the input",
+					i, contextualChunkSize, len(innerData.Data))
 			}
 		}
 		resBody = &embeddingsResponse{
@@ -359,6 +435,9 @@ func (c *Client) vectorize(ctx context.Context, baseURL, model string, request i
 
 func (c *Client) getVectorizationResult(input []string, resBody *embeddingsResponse,
 ) (*modulecomponents.VectorizationResult[[]float32], int, error) {
+	if len(resBody.Data) != len(input) {
+		return nil, 0, errors.Errorf("VoyageAI returned %d embeddings for %d inputs", len(resBody.Data), len(input))
+	}
 	vectors := make([][]float32, len(resBody.Data))
 	for i, data := range resBody.Data {
 		vectors[i] = data.Embedding
@@ -371,7 +450,12 @@ func (c *Client) getVectorizationResult(input []string, resBody *embeddingsRespo
 	}, modulecomponents.GetTotalTokens(resBody.Usage), nil
 }
 
-func (c *Client) getVoyageAIUrl(ctx context.Context, baseURL, model string) (string, error) {
+func (c *Client) getVoyageAIUrl(ctx context.Context, baseURL, model, apiKey string) (string, error) {
+	// an explicit header always wins; otherwise the key-based default applies
+	// unless the class configures a custom base URL
+	if modulecomponents.GetValueFromContext(ctx, "X-Voyageai-Baseurl") == "" {
+		baseURL = ResolveBaseURL(baseURL, apiKey)
+	}
 	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Voyageai-Baseurl", baseURL)
 	if err != nil {
 		return "", err

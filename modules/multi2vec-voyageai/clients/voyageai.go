@@ -30,7 +30,7 @@ type voyageaiUrlBuilder struct {
 
 func newVoyageAIUrlBuilder() *voyageaiUrlBuilder {
 	return &voyageaiUrlBuilder{
-		origin:   ent.DefaultBaseURL,
+		origin:   voyageai.DefaultBaseURL,
 		pathMask: "/multimodalembeddings",
 	}
 }

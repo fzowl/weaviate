@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -174,7 +175,7 @@ func (f *testRankHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if f.errorMessage != "" {
 		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(`{"message":"` + f.errorMessage + `"}`))
+		w.Write([]byte(`{"detail":"` + f.errorMessage + `"}`))
 		return
 	}
 
@@ -212,4 +213,42 @@ func (f *testRankHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	require.Nil(f.t, err)
 
 	w.Write(outBytes)
+}
+
+func TestRankRequestHeaders(t *testing.T) {
+	var header http.Header
+	var body RankInput
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header = r.Header.Clone()
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"relevance_score":0.5}]}`))
+	}))
+	defer server.Close()
+
+	c := New("pa-key", 0, nullLogger())
+	c.host = server.URL
+
+	_, err := c.Rank(context.Background(), "q", []string{"d"}, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, body.Model, header.Get("X-Voyage-Model"))
+	assert.NotEmpty(t, header.Get("X-Voyage-Model"))
+	assert.True(t, strings.HasPrefix(header.Get("X-Voyage-Wrapper"), "weaviate/"))
+	assert.NotContains(t, header.Get("User-Agent"), "voyageai")
+}
+
+func TestRankErrorWithoutDetail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`<html>bad gateway</html>`))
+	}))
+	defer server.Close()
+
+	c := New("pa-key", 0, nullLogger())
+	c.host = server.URL
+
+	_, err := c.Rank(context.Background(), "q", []string{"d"}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed with status 502")
 }
